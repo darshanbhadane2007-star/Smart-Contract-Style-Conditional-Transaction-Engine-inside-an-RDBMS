@@ -1,4 +1,4 @@
-import {get,put} from '@vercel/blob';
+import {get,put,head} from '@vercel/blob';
 import {DatabaseSync} from 'node:sqlite';
 import {randomBytes} from 'node:crypto';
 import {mkdtempSync,readFileSync,writeFileSync,rmSync} from 'node:fs';
@@ -41,13 +41,19 @@ if(!sid){sid=randomBytes(32).toString('hex');if(change||route==='dashboard')res.
 let dir=mkdtempSync('/tmp/ledger-'),file=dir+'/data.db',db,key='accounts/'+sid+'.sqlite';
 try{
 const old=await get(key,{access:'private',useCache:false});
-if(old)writeFileSync(file,Buffer.from(await new Response(old.stream).arrayBuffer()));
+const before=old?Buffer.from(await new Response(old.stream).arrayBuffer()):null;if(old)writeFileSync(file,before);
 db=new DatabaseSync(file);
 if(route==='health')return res.json({status:'ok',sqlite:db.prepare('select 1 as ok').get().ok,storage:'connected'});
 let result;
 try{result=ledger('/api/'+route+url.search,{body:change?req.body:null},db,old)}catch{return res.status(400).json({error:'Check names, balances and transfer limits. Duplicate names are not allowed.'})}
 db.close();db=null;
-if(change){const bytes=readFileSync(file);if(bytes.length>1000000)return res.status(413).json({error:'Ledger capacity reached.'});await put(key,bytes,{access:'private',addRandomSuffix:false,allowOverwrite:!!old,...(old?{ifMatch:old.blob.etag}:{})})}
+if(change){const bytes=readFileSync(file);if(bytes.length>1000000)return res.status(413).json({error:'Ledger capacity reached.'});const opts={access:'private',addRandomSuffix:false,allowOverwrite:!!old};
+if(!old)await put(key,bytes,opts);
+else{
+const version=await head(key);
+const current=await get(key,{access:'private',useCache:false});
+if(!version.etag||!current||!before.equals(Buffer.from(await new Response(current.stream).arrayBuffer())))return res.status(409).json({error:'Ledger updated. Refresh before retrying.'});
+await put(key,bytes,{...opts,ifMatch:version.etag})}}
 return res.json(result)
-}catch(e){console.error(e.name);return res.status(503).json({error:'Storage busy. Refresh before retrying.'})}finally{db?.close();rmSync(dir,{recursive:true,force:true})}
+}catch(e){console.error(e.name,e.constructor.name);return res.status(503).json({error:'Storage busy. Refresh before retrying.'})}finally{db?.close();rmSync(dir,{recursive:true,force:true})}
 }
