@@ -28,7 +28,7 @@ function formatCurrency(val) {
  */
 function formatDate(str) {
   if (!str) return '—';
-  return new Date(str).toLocaleString('en-IN', {
+  return new Date(/^\d{4}-\d\d-\d\d /.test(str)?str.replace(' ','T')+'Z':str).toLocaleString('en-IN', {
     day: '2-digit', month: 'short', year: 'numeric',
     hour: '2-digit', minute: '2-digit'
   });
@@ -125,7 +125,7 @@ async function api(path, options = {}) {
   const defaults = {
     headers: { 'Content-Type': 'application/json' }
   };
-  const res = await fetch(path, { ...defaults, ...options });
+  const res = await fetch(path, { signal: AbortSignal.timeout(20000), ...defaults, ...options });
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || data.message || 'Request failed');
   return data;
@@ -139,7 +139,8 @@ document.querySelectorAll('.nav-item').forEach(item => {
   item.addEventListener('click', e => {
     e.preventDefault();
     const page = item.dataset.page;
-    if (page) navigateTo(page);
+    if (page && location.hash !== '#'+page) location.hash = page;
+    else navigateTo(page);
   });
 });
 
@@ -148,6 +149,8 @@ document.querySelectorAll('.nav-item').forEach(item => {
  * @param {string} page — matches data-page and id="page-{page}"
  */
 function navigateTo(page) {
+  if (!['dashboard','accounts','contracts','transfer','history'].includes(page)) page='dashboard';
+  window.scrollTo(0,0);
   document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
   document.querySelectorAll('.nav-item').forEach(n => n.classList.remove('active'));
 
@@ -228,7 +231,7 @@ async function loadDashboard() {
     }
 
     // --- Recent Transactions ---
-    const txns = await api('/api/transactions?limit=10');
+    const txns = dash.recent ?? await api('/api/transactions?limit=10');
     const txList = Array.isArray(txns) ? txns : (txns.transactions || []);
     const rows = txList.map(t => [
       `<span class="font-mono">#${t.transaction_id}</span>`,
@@ -257,7 +260,6 @@ async function loadDashboard() {
    ----------------------------------------------------------------------- */
 
 async function loadAccounts() {
-  clearResult('account-form-result');
   showLoading('accounts-table');
   try {
     const data = await api('/api/accounts');
@@ -287,6 +289,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
       if (!name) { showError('account-form-result', 'Account name is required.'); return; }
 
+      const submit=form.querySelector('button[type="submit"]');
+      if(submit.disabled)return;
+      submit.disabled=true;
       try {
         const res = await api('/api/accounts', {
           method: 'POST',
@@ -298,7 +303,7 @@ document.addEventListener('DOMContentLoaded', () => {
         loadAccountsDropdowns();
       } catch (err) {
         showError('account-form-result', err.message);
-      }
+      } finally { submit.disabled=false; }
     });
   }
 });
@@ -308,7 +313,6 @@ document.addEventListener('DOMContentLoaded', () => {
    ----------------------------------------------------------------------- */
 
 async function loadContracts() {
-  clearResult('contract-form-result');
   showLoading('contracts-table');
   try {
     const data = await api('/api/contracts');
@@ -380,6 +384,9 @@ document.addEventListener('DOMContentLoaded', () => {
       if (!name)        { showError('contract-form-result', 'Contract name is required.'); return; }
       if (!maxAmount)   { showError('contract-form-result', 'Max transfer amount is required.'); return; }
 
+      const submit=form.querySelector('button[type="submit"]');
+      if(submit.disabled)return;
+      submit.disabled=true;
       try {
         const res = await api('/api/contracts', {
           method: 'POST',
@@ -395,7 +402,7 @@ document.addEventListener('DOMContentLoaded', () => {
         loadContracts();
       } catch (err) {
         showError('contract-form-result', err.message);
-      }
+      } finally { submit.disabled=false; }
     });
   }
 });
@@ -407,7 +414,10 @@ document.addEventListener('DOMContentLoaded', () => {
 /** Track whether dropdowns have been registered to avoid double-binding. */
 let _transferFormBound = false;
 
+let pendingTransfer;
 async function loadTransferPage() {
+  const button=document.getElementById('transfer-btn');
+  button.disabled=true;
   // Populate account dropdowns
   try {
     const data = await api('/api/accounts');
@@ -419,8 +429,9 @@ async function loadTransferPage() {
 
     document.getElementById('transfer-sender').innerHTML   = opts;
     document.getElementById('transfer-receiver').innerHTML = opts;
+    if(accounts.length>1) document.getElementById('transfer-receiver').selectedIndex=1;
   } catch (err) {
-    console.error('Failed to load accounts for transfer:', err);
+    showError('transfer-result',err.message);return;
   }
 
   // Populate active contracts dropdown
@@ -456,9 +467,10 @@ async function loadTransferPage() {
       );
 
   } catch (err) {
-    console.error('Failed to load contracts for transfer:', err);
+    showError('transfer-result',err.message);return;
   }
 
+  button.disabled=false;
   // Bind form handler once
   if (!_transferFormBound) {
     _transferFormBound = true;
@@ -482,6 +494,7 @@ async function handleTransfer(e) {
   const btn = document.getElementById('transfer-btn');
   const resultEl = document.getElementById('transfer-result');
 
+  if(btn.disabled)return;
   const senderId    = parseInt(document.getElementById('transfer-sender').value);
   const receiverId  = parseInt(document.getElementById('transfer-receiver').value);
   const contractId  = parseInt(document.getElementById('transfer-contract').value);
@@ -504,15 +517,13 @@ async function handleTransfer(e) {
   resultEl.innerHTML = '';
 
   try {
-    const res = await api('/api/transactions', {
-      method: 'POST',
-      body: JSON.stringify({
-        sender_id:   senderId,
-        receiver_id: receiverId,
-        contract_id: contractId,
-        amount:      amount
-      })
+    const body=JSON.stringify({sender_id:senderId,receiver_id:receiverId,contract_id:contractId,amount});
+    if(pendingTransfer?.body!==body) pendingTransfer={body,key:crypto.randomUUID()};
+    const res=await api('/api/transactions',{
+      method:'POST',body,
+      headers:{'Content-Type':'application/json','Idempotency-Key':pendingTransfer.key}
     });
+    pendingTransfer=null;
 
     const status   = (res.status || 'PENDING').toUpperCase();
     const message  = res.message || '';
@@ -533,9 +544,16 @@ async function handleTransfer(e) {
       <div class="result-detail">${escHtml(message || 'Transaction processed.')}</div>`;
     resultEl.classList.remove('hidden');
 
-    // Silently refresh dashboard data in background on success
+    // Preserve the receipt even when refreshing the balances fails.
     if (status === 'SUCCESS') {
-      api('/api/dashboard').catch(() => {});
+      document.getElementById('transfer-amount').value='';
+      try {
+        const accounts=await api('/api/accounts');
+        document.querySelectorAll('#transfer-sender option,#transfer-receiver option').forEach(option=>{
+          const row=accounts.find(a=>a.account_id===Number(option.value));
+          if(row)option.textContent=row.account_name+' — '+formatCurrency(row.balance);
+        });
+      } catch { resultEl.append(' Reopen Transfer to refresh balances.'); }
     }
 
   } catch (err) {
@@ -648,7 +666,7 @@ function escHtml(str) {
    ----------------------------------------------------------------------- */
 
 document.addEventListener('DOMContentLoaded', () => {
-  loadDashboard();
-  loadAccountsDropdowns(); // pre-load for history filter
+  window.addEventListener('hashchange', () => navigateTo(location.hash.slice(1)));
+  navigateTo(location.hash.slice(1));
 });
 
