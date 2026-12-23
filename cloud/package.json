@@ -1,0 +1,13 @@
+{
+  "type": "module",
+  "engines": {
+    "node": "24.x"
+  },
+  "dependencies": {
+    "@vercel/blob": "3.0.0"
+  },
+  "scripts": {
+    "build": "node --check api/ledger.js && node --check lib/ledger.js && node --check public/app.js",
+    "test": "node --test tests/ledger.test.js"
+  }
+}

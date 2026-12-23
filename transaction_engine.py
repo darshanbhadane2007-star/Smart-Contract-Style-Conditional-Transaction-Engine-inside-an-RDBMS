@@ -1,4 +1,4 @@
-from decimal import Decimal
+from decimal import Decimal, DecimalException
 from database import get_connection
 
 
@@ -17,7 +17,18 @@ def execute_transfer(sender_id, receiver_id, contract_id, amount, db_name=None):
         Isolation   – SELECT FOR UPDATE locks rows (REPEATABLE READ default)
         Durability  – InnoDB COMMIT
     """
-    amount = Decimal(str(amount))
+    # Reject invalid inputs before locking rows. MySQL uses DECIMAL(12,2).
+    try:
+        amount = Decimal(str(amount))
+        if (not amount.is_finite() or abs(amount) > Decimal("9999999999.99")
+                or amount != amount.quantize(Decimal("0.01"))):
+            raise ValueError
+    except (DecimalException, ValueError):
+        return {
+            "status": "REJECTED",
+            "message": "Use a finite amount with at most two decimal places and ten whole digits",
+            "transaction_id": None,
+        }
 
     # --- Basic input validation (pre-DB) ---
     if amount <= Decimal('0'):
@@ -191,3 +202,4 @@ def execute_transfer(sender_id, receiver_id, contract_id, amount, db_name=None):
     finally:
         cursor.close()
         conn.close()
+
