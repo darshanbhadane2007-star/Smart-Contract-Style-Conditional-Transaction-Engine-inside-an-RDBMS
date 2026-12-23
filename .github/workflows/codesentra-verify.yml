@@ -1,1 +1,26 @@
-CCODESENTRA
+name: CodeSentra Verify
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, deploy/cloud]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Run repository tests
+        run: |
+          if [ -f package.json ]; then
+            if [ -f package-lock.json ]; then npm ci; else npm install; fi
+            npm test --if-present
+          fi
+          if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
+          if command -v pytest >/dev/null 2>&1 && ls tests/test_*.py */tests/test_*.py 1>/dev/null 2>&1; then
+            pytest -q
+          fi
